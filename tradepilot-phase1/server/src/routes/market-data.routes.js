@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/client.js';
 import { requireAuth } from '../middleware/auth.js';
-import { createSimulatedQuote } from '../services/market-data.service.js';
+import { getMarketDataQuotes } from '../services/market-data.service.js';
 
 const router = Router();
 
@@ -64,11 +64,27 @@ router.get('/quotes', async (req, res, next) => {
       result.rows.map((instrument) => instrument.symbol.toUpperCase())
     );
 
-    const quotes = result.rows.map(createSimulatedQuote);
+    const quotes = await getMarketDataQuotes(result.rows);
+
+    const dataStatuses = [...new Set(
+      quotes.map((quote) => quote.data_status)
+    )];
+
+    const sources = [...new Set(
+      quotes.map((quote) => quote.source)
+    )];
 
     res.json({
-      data_status: 'SIMULATED',
-      source: 'tradepilot-mock',
+      data_status: dataStatuses.length === 0
+        ? 'UNAVAILABLE'
+        : dataStatuses.length === 1
+          ? dataStatuses[0]
+          : 'MIXED',
+      source: sources.length === 0
+        ? 'none'
+        : sources.length === 1
+          ? sources[0]
+          : 'multiple',
       generated_at: new Date().toISOString(),
       quotes,
       not_found: symbols.filter((symbol) => !foundSymbols.has(symbol))
