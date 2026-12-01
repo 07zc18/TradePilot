@@ -16,6 +16,7 @@ if (
 let server;
 let baseUrl;
 let testInstrumentId;
+let testBursaInstrumentId;
 
 const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -133,6 +134,13 @@ after(async () => {
       await db.execute({
         sql: 'DELETE FROM instruments WHERE id = ?',
         args: [testInstrumentId]
+      });
+    }
+
+    if (testBursaInstrumentId) {
+      await db.execute({
+        sql: 'DELETE FROM instruments WHERE id = ?',
+        args: [testBursaInstrumentId]
       });
     }
   } finally {
@@ -327,6 +335,105 @@ test('TradePilot authentication and account isolation', async (t) => {
     });
 
     assert.equal(result.rows.length, 1);
+  });
+
+  await t.test('reject unauthenticated market-data requests', async () => {
+    const result = await request(
+      '/api/v1/market-data/quotes?symbols=AAPL'
+    );
+
+    assert.equal(result.status, 401);
+  });
+
+  await t.test('return clearly labelled simulated quotes', async () => {
+    const instrumentResult = await db.execute({
+      sql: 'SELECT symbol FROM instruments WHERE id = ?',
+      args: [testInstrumentId]
+    });
+
+    const symbol = instrumentResult.rows[0].symbol;
+
+    const result = await request(
+      `/api/v1/market-data/quotes?symbols=${encodeURIComponent(symbol)}`,
+      { cookies: cookiesA }
+    );
+
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    assert.equal(result.data.data_status, 'SIMULATED');
+    assert.equal(result.data.source, 'tradepilot-mock');
+    assert.ok(result.data.generated_at);
+    assert.equal(result.data.quotes.length, 1);
+
+    const quote = result.data.quotes[0];
+
+    assert.equal(quote.instrument_id, testInstrumentId);
+    assert.equal(quote.symbol, symbol);
+    assert.equal(quote.currency, 'USD');
+    assert.equal(quote.data_status, 'SIMULATED');
+    assert.equal(quote.source, 'tradepilot-mock');
+    assert.equal(typeof quote.price, 'number');
+    assert.equal(typeof quote.change, 'number');
+    assert.equal(typeof quote.change_percent, 'number');
+  });
+
+  await t.test('return simulated Bursa Malaysia quotes in MYR', async () => {
+    testBursaInstrumentId = `test-bursa-${unique}`;
+    const symbol = `MY${unique.replace(/[^a-z0-9]/gi, '').slice(-8)}`;
+    const timestamp = new Date().toISOString();
+
+    await db.execute({
+      sql: `INSERT INTO instruments (
+              id, symbol, name, exchange_mic, country_code,
+              currency, instrument_type, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        testBursaInstrumentId,
+        symbol,
+        'TradePilot Bursa Integration Test',
+        'XKLS',
+        'MY',
+        'MYR',
+        'stock',
+        timestamp,
+        timestamp
+      ]
+    });
+
+    const result = await request(
+      `/api/v1/market-data/quotes?symbols=${encodeURIComponent(symbol)}`,
+      { cookies: cookiesA }
+    );
+
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    assert.equal(result.data.quotes.length, 1);
+
+    const quote = result.data.quotes[0];
+
+    assert.equal(quote.instrument_id, testBursaInstrumentId);
+    assert.equal(quote.symbol, symbol);
+    assert.equal(quote.exchange_mic, 'XKLS');
+    assert.equal(quote.currency, 'MYR');
+    assert.equal(quote.data_status, 'SIMULATED');
+  });
+
+  await t.test('reject invalid market-data symbols', async () => {
+    const result = await request(
+      '/api/v1/market-data/quotes?symbols=INVALID%20SYMBOL',
+      { cookies: cookiesA }
+    );
+
+    assert.equal(result.status, 400);
+  });
+
+  await t.test('report unknown market-data symbols', async () => {
+    const result = await request(
+      '/api/v1/market-data/quotes?symbols=UNKNOWNTRADEPILOT',
+      { cookies: cookiesA }
+    );
+
+    assert.equal(result.status, 200);
+    assert.equal(result.data.quotes.length, 0);
+    assert.deepEqual(result.data.not_found, ['UNKNOWNTRADEPILOT']);
   });
 
   await t.test('reject inactive instruments in watchlists', async () => {

@@ -8,6 +8,7 @@ import authRoutes from './routes/auth.routes.js';
 import usersRoutes from './routes/users.routes.js';
 import portfoliosRoutes from './routes/portfolios.routes.js';
 import watchlistsRoutes from './routes/watchlists.routes.js';
+import marketDataRoutes from './routes/market-data.routes.js';
 import { errorHandler, notFound } from './middleware/errors.js';
 
 export const app = express();
@@ -35,6 +36,7 @@ app.use('/api/v1/auth', authLimiter, authRoutes);
 app.use('/api/v1/users', usersRoutes);
 app.use('/api/v1/portfolios', portfoliosRoutes);
 app.use('/api/v1/watchlists', watchlistsRoutes);
+app.use('/api/v1/market-data', marketDataRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
