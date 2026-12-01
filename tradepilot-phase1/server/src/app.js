@@ -1,0 +1,38 @@
+import express from 'express';
+import helmet from 'helmet';
+import cors from 'cors';
+import cookieParser from 'cookie-parser';
+import { rateLimit } from 'express-rate-limit';
+import { env } from './config/env.js';
+import authRoutes from './routes/auth.routes.js';
+import usersRoutes from './routes/users.routes.js';
+import portfoliosRoutes from './routes/portfolios.routes.js';
+import { errorHandler, notFound } from './middleware/errors.js';
+
+export const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use(helmet());
+app.use(cors({
+  origin: env.CLIENT_ORIGIN,
+  credentials: true,
+  methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type']
+}));
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
+
+app.get('/api/health', (req, res) => res.json({ status: 'ok', service: 'tradepilot-api' }));
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false
+});
+app.use('/api/v1/auth', authLimiter, authRoutes);
+app.use('/api/v1/users', usersRoutes);
+app.use('/api/v1/portfolios', portfoliosRoutes);
+
+app.use(notFound);
+app.use(errorHandler);
