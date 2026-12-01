@@ -15,6 +15,7 @@ if (
 
 let server;
 let baseUrl;
+let testInstrumentId;
 
 const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -127,6 +128,13 @@ after(async () => {
       sql: 'DELETE FROM users WHERE email IN (?, ?)',
       args: [accountA.email, accountB.email]
     });
+
+    if (testInstrumentId) {
+      await db.execute({
+        sql: 'DELETE FROM instruments WHERE id = ?',
+        args: [testInstrumentId]
+      });
+    }
   } finally {
     if (server?.listening) {
       await new Promise((resolve) => server.close(resolve));
@@ -143,6 +151,8 @@ test('TradePilot authentication and account isolation', async (t) => {
   let cookiesB;
   let accountAOldRefreshToken;
   let portfolioA;
+  let watchlistA;
+  let watchlistB;
 
   await t.test('register account A', async () => {
     const result = await registerAccount(accountA);
@@ -217,6 +227,303 @@ test('TradePilot authentication and account isolation', async (t) => {
 
     assert.notEqual(userA.id, userB.id);
     assert.notEqual(cookiesA.tp_refresh, cookiesB.tp_refresh);
+  });
+
+
+  await t.test('reject unauthenticated watchlist access', async () => {
+    const result = await request('/api/v1/watchlists');
+
+    assert.equal(result.status, 401);
+  });
+
+  await t.test('create private watchlists for both accounts', async () => {
+    const resultA = await request('/api/v1/watchlists', {
+      method: 'POST',
+      cookies: cookiesA,
+      body: {
+        name: `Account A Watchlist ${unique}`,
+        description: 'Private test watchlist'
+      }
+    });
+
+    assert.equal(resultA.status, 201, JSON.stringify(resultA.data));
+    watchlistA = resultA.data.watchlist;
+    assert.ok(watchlistA.id);
+    assert.equal(watchlistA.item_count, 0);
+
+    const duplicate = await request('/api/v1/watchlists', {
+      method: 'POST',
+      cookies: cookiesA,
+      body: {
+        name: watchlistA.name.toLowerCase()
+      }
+    });
+
+    assert.equal(duplicate.status, 409);
+
+    const resultB = await request('/api/v1/watchlists', {
+      method: 'POST',
+      cookies: cookiesB,
+      body: {
+        name: `Account B Watchlist ${unique}`
+      }
+    });
+
+    assert.equal(resultB.status, 201, JSON.stringify(resultB.data));
+    watchlistB = resultB.data.watchlist;
+
+    assert.notEqual(watchlistA.id, watchlistB.id);
+  });
+
+  await t.test('owner can update its watchlist', async () => {
+    const result = await request(
+      `/api/v1/watchlists/${watchlistA.id}`,
+      {
+        method: 'PATCH',
+        cookies: cookiesA,
+        body: {
+          name: `Updated Account A Watchlist ${unique}`,
+          description: 'Updated integration test description'
+        }
+      }
+    );
+
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    assert.equal(result.data.watchlist.name, `Updated Account A Watchlist ${unique}`);
+    assert.equal(
+      result.data.watchlist.description,
+      'Updated integration test description'
+    );
+
+    watchlistA.name = result.data.watchlist.name;
+  });
+
+  await t.test('create a temporary shared test instrument', async () => {
+    testInstrumentId = `test-instrument-${unique}`;
+
+    const timestamp = new Date().toISOString();
+
+    await db.execute({
+      sql: `INSERT INTO instruments (
+              id, symbol, name, exchange_mic, country_code,
+              currency, instrument_type, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        testInstrumentId,
+        `TP${unique.replace(/[^a-z0-9]/gi, '').slice(-10)}`,
+        'TradePilot Integration Test Instrument',
+        'XNAS',
+        'US',
+        'USD',
+        'stock',
+        timestamp,
+        timestamp
+      ]
+    });
+
+    const result = await db.execute({
+      sql: 'SELECT id FROM instruments WHERE id = ?',
+      args: [testInstrumentId]
+    });
+
+    assert.equal(result.rows.length, 1);
+  });
+
+  await t.test('reject inactive instruments in watchlists', async () => {
+    const inactiveId = `inactive-instrument-${unique}`;
+    const timestamp = new Date().toISOString();
+
+    await db.execute({
+      sql: `INSERT INTO instruments (
+              id, symbol, name, exchange_mic, country_code,
+              currency, instrument_type, is_active, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        inactiveId,
+        `IN${unique.replace(/[^a-z0-9]/gi, '').slice(-10)}`,
+        'Inactive Integration Test Instrument',
+        'XNAS',
+        'US',
+        'USD',
+        'stock',
+        0,
+        timestamp,
+        timestamp
+      ]
+    });
+
+    try {
+      const result = await request(
+        `/api/v1/watchlists/${watchlistA.id}/items`,
+        {
+          method: 'POST',
+          cookies: cookiesA,
+          body: { instrument_id: inactiveId }
+        }
+      );
+
+      assert.equal(result.status, 404);
+    } finally {
+      await db.execute({
+        sql: 'DELETE FROM instruments WHERE id = ?',
+        args: [inactiveId]
+      });
+    }
+  });
+
+  await t.test('account A adds an instrument to its watchlist', async () => {
+    const result = await request(
+      `/api/v1/watchlists/${watchlistA.id}/items`,
+      {
+        method: 'POST',
+        cookies: cookiesA,
+        body: {
+          instrument_id: testInstrumentId,
+          notes: 'Integration test entry'
+        }
+      }
+    );
+
+    assert.equal(result.status, 201, JSON.stringify(result.data));
+    assert.ok(result.data.item.id);
+    assert.equal(result.data.item.instrument_id, testInstrumentId);
+    watchlistA.itemId = result.data.item.id;
+  });
+
+  await t.test('reject duplicate instrument in the same watchlist', async () => {
+    const result = await request(
+      `/api/v1/watchlists/${watchlistA.id}/items`,
+      {
+        method: 'POST',
+        cookies: cookiesA,
+        body: {
+          instrument_id: testInstrumentId
+        }
+      }
+    );
+
+    assert.equal(result.status, 409);
+  });
+
+  await t.test('account B cannot read account A watchlist', async () => {
+    const result = await request(
+      `/api/v1/watchlists/${watchlistA.id}`,
+      { cookies: cookiesB }
+    );
+
+    assert.equal(result.status, 404);
+  });
+
+  await t.test('account B cannot modify account A watchlist', async () => {
+    const result = await request(
+      `/api/v1/watchlists/${watchlistA.id}`,
+      {
+        method: 'PATCH',
+        cookies: cookiesB,
+        body: { name: 'Unauthorized watchlist change' }
+      }
+    );
+
+    assert.equal(result.status, 404);
+  });
+
+  await t.test('account B cannot delete account A watchlist', async () => {
+    const result = await request(
+      `/api/v1/watchlists/${watchlistA.id}`,
+      {
+        method: 'DELETE',
+        cookies: cookiesB
+      }
+    );
+
+    assert.equal(result.status, 404);
+  });
+
+  await t.test('account B cannot add items to account A watchlist', async () => {
+    const result = await request(
+      `/api/v1/watchlists/${watchlistA.id}/items`,
+      {
+        method: 'POST',
+        cookies: cookiesB,
+        body: {
+          instrument_id: testInstrumentId
+        }
+      }
+    );
+
+    assert.equal(result.status, 404);
+  });
+
+  await t.test('account B sees only its own watchlists', async () => {
+    const result = await request('/api/v1/watchlists', {
+      cookies: cookiesB
+    });
+
+    assert.equal(result.status, 200);
+    assert.ok(
+      result.data.watchlists.some((item) => item.id === watchlistB.id)
+    );
+    assert.ok(
+      result.data.watchlists.every((item) => item.id !== watchlistA.id)
+    );
+  });
+
+  await t.test('account A can read its watchlist and instrument', async () => {
+    const result = await request(
+      `/api/v1/watchlists/${watchlistA.id}`,
+      { cookies: cookiesA }
+    );
+
+    assert.equal(result.status, 200);
+    assert.equal(result.data.watchlist.id, watchlistA.id);
+    assert.equal(result.data.items.length, 1);
+    assert.equal(result.data.items[0].instrument_id, testInstrumentId);
+    assert.equal(result.data.items[0].symbol.startsWith('TP'), true);
+  });
+
+  await t.test('owner can remove an individual watchlist item', async () => {
+    const result = await request(
+      `/api/v1/watchlists/${watchlistA.id}/items/${watchlistA.itemId}`,
+      {
+        method: 'DELETE',
+        cookies: cookiesA
+      }
+    );
+
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+
+    const remainingItems = await db.execute({
+      sql: 'SELECT id FROM watchlist_items WHERE watchlist_id = ?',
+      args: [watchlistA.id]
+    });
+
+    assert.equal(remainingItems.rows.length, 0);
+  });
+
+  await t.test('deleting a watchlist cascades to its items', async () => {
+    const result = await request(
+      `/api/v1/watchlists/${watchlistA.id}`,
+      {
+        method: 'DELETE',
+        cookies: cookiesA
+      }
+    );
+
+    assert.equal(result.status, 200);
+
+    const remainingItems = await db.execute({
+      sql: 'SELECT id FROM watchlist_items WHERE watchlist_id = ?',
+      args: [watchlistA.id]
+    });
+
+    assert.equal(remainingItems.rows.length, 0);
+
+    const deletedWatchlist = await request(
+      `/api/v1/watchlists/${watchlistA.id}`,
+      { cookies: cookiesA }
+    );
+
+    assert.equal(deletedWatchlist.status, 404);
   });
 
   await t.test('prevent account B from reading account A portfolio', async () => {
