@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/client.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getMarketDataQuotes } from '../services/market-data.service.js';
+import { buildMarketDataResponse } from '../utils/market-data-response.js';
 
 const router = Router();
 
@@ -66,27 +67,11 @@ router.get('/quotes', async (req, res, next) => {
 
     const quotes = await getMarketDataQuotes(result.rows);
 
-    const dataStatuses = [...new Set(
-      quotes.map((quote) => quote.data_status)
-    )];
-
-    const sources = [...new Set(
-      quotes.map((quote) => quote.source)
-    )];
+    const marketDataResponse = buildMarketDataResponse(quotes);
 
     res.json({
-      data_status: dataStatuses.length === 0
-        ? 'UNAVAILABLE'
-        : dataStatuses.length === 1
-          ? dataStatuses[0]
-          : 'MIXED',
-      source: sources.length === 0
-        ? 'none'
-        : sources.length === 1
-          ? sources[0]
-          : 'multiple',
+      ...marketDataResponse,
       generated_at: new Date().toISOString(),
-      quotes,
       not_found: symbols.filter((symbol) => !foundSymbols.has(symbol))
     });
   } catch (error) {
