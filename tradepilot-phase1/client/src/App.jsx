@@ -5,6 +5,7 @@ import {
   SlidersHorizontal, Sparkles, Target, Wallet, X
 } from 'lucide-react';
 import { api } from './lib/api.js';
+import { AuthScreen } from './components/AuthScreen.jsx';
 
 const navItems = [
   { label: 'Overview', icon: LayoutDashboard },
@@ -20,49 +21,6 @@ function Brand({ compact = false }) {
     <img src="/tp-mark.svg" className="h-10 w-10 rounded-xl" alt="TradePilot TP logo" />
     {!compact && <div><div className="text-[17px] font-semibold tracking-wide text-tp-white">Trade<span className="text-tp-gold">Pilot</span></div><div className="text-[10px] uppercase tracking-[.22em] text-tp-muted">Trading intelligence</div></div>}
   </div>;
-}
-
-function AuthScreen({ onAuth }) {
-  const [mode, setMode] = useState('login');
-  const [form, setForm] = useState({ username: '', email: '', password: '' });
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const update = (key) => (e) => setForm((v) => ({ ...v, [key]: e.target.value }));
-  async function submit(e) {
-    e.preventDefault(); setError(''); setBusy(true);
-    try {
-      const result = mode === 'login'
-        ? await api.post('/auth/login', { email: form.email, password: form.password })
-        : await api.post('/auth/register', form);
-      onAuth(result.user);
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-  return <main className="auth-bg flex min-h-screen items-center justify-center px-5 py-12">
-    <div className="w-full max-w-[430px]">
-      <div className="mb-9 flex justify-center"><Brand /></div>
-      <section className="panel rounded-2xl p-7 sm:p-9">
-        <div className="mb-7">
-          <p className="eyebrow">YOUR EDGE STARTS HERE</p>
-          <h1 className="mt-2 text-2xl font-semibold text-tp-white">{mode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
-          <p className="mt-2 text-sm text-tp-muted">A clearer process for every trading decision.</p>
-        </div>
-        <form onSubmit={submit} className="space-y-4">
-          {mode === 'register' && <label className="field-label">Username<input className="field" value={form.username} onChange={update('username')} minLength="2" maxLength="40" required autoComplete="username" /></label>}
-          <label className="field-label">Email address<input className="field" type="email" value={form.email} onChange={update('email')} required autoComplete="email" /></label>
-          <label className="field-label">Password<input className="field" type="password" value={form.password} onChange={update('password')} minLength={mode === 'register' ? 10 : 1} required autoComplete={mode === 'login' ? 'current-password' : 'new-password'} /></label>
-          {mode === 'register' && <p className="text-xs leading-5 text-tp-muted">Use at least 10 characters. Your password is securely hashed before storage.</p>}
-          {error && <p className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}</p>}
-          <button disabled={busy} className="gold-button w-full">{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'} <ArrowUpRight size={16} /></button>
-        </form>
-        <div className="mt-6 text-center text-sm text-tp-muted">
-          {mode === 'login' ? "Don't have an account?" : 'Already registered?'}
-          <button className="ml-2 font-medium text-tp-gold hover:text-tp-goldLight" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}> {mode === 'login' ? 'Create one' : 'Sign in'}</button>
-        </div>
-      </section>
-      <p className="mt-6 text-center text-xs text-tp-muted">Your trading data is private to your account.</p>
-    </div>
-  </main>;
 }
 
 function App() {
@@ -88,6 +46,9 @@ function App() {
     try { await api.post('/auth/logout', {}); } finally { setUser(null); setPortfolios([]); }
   }
 
+  const authLinkPath = ['/verify-email', '/reset-password'].includes(window.location.pathname);
+
+  if (authLinkPath) return <AuthScreen onAuth={setUser} />;
   if (loading) return <div className="flex min-h-screen items-center justify-center bg-tp-bg"><div className="text-center"><Brand /><p className="mt-4 text-sm text-tp-muted">Preparing your workspace…</p></div></div>;
   if (!user) return <AuthScreen onAuth={setUser} />;
 

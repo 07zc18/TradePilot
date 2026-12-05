@@ -3,6 +3,7 @@ import argon2 from 'argon2';
 import jwt from 'jsonwebtoken';
 import { db } from '../db/client.js';
 import { env } from '../config/env.js';
+import { createAuthToken, consumeAuthToken } from './auth-token.service.js';
 import {
   createAccessToken,
   hashToken,
@@ -37,7 +38,16 @@ function authenticationError(message) {
   return error;
 }
 
-export async function register({ username, email, password }, req, res) {
+export async function register(
+  { username, email, password },
+  req,
+  res,
+  emailService
+) {
+  if (!emailService?.sendVerificationEmail) {
+    throw new Error('Email verification service is unavailable.');
+  }
+
   const normalizedEmail = email.trim().toLowerCase();
 
   const existing = await db.execute({
@@ -59,7 +69,8 @@ export async function register({ username, email, password }, req, res) {
     id: newId(),
     username: username.trim(),
     email: normalizedEmail,
-    role: 'user'
+    role: 'user',
+    status: 'pending_verification'
   };
 
   const passwordHash = await argon2.hash(password, {
@@ -69,18 +80,11 @@ export async function register({ username, email, password }, req, res) {
     parallelism: 1
   });
 
-  const refreshToken = newOpaqueToken();
-  const sessionId = newId();
-
-  const expiresAt = new Date(
-    Date.now() + env.REFRESH_TOKEN_DAYS * 86400000
-  ).toISOString();
-
   await db.batch([
     {
       sql: `INSERT INTO users
             (id, username, email, password_hash, role, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 'user', 'active', ?, ?)`,
+            VALUES (?, ?, ?, ?, 'user', 'pending_verification', ?, ?)`,
       args: [
         user.id,
         user.username,
@@ -102,19 +106,6 @@ export async function register({ username, email, password }, req, res) {
       args: [newId(), user.id, timestamp, timestamp]
     },
     {
-      sql: `INSERT INTO sessions
-            (id, user_id, refresh_token_hash, expires_at, created_at, last_used_at)
-            VALUES (?, ?, ?, ?, ?, ?)`,
-      args: [
-        sessionId,
-        user.id,
-        hashToken(refreshToken),
-        expiresAt,
-        timestamp,
-        timestamp
-      ]
-    },
-    {
       sql: `INSERT INTO audit_logs
             (id, user_id, action, resource_type, resource_id, ip_address, created_at)
             VALUES (?, ?, 'auth.register', 'user', ?, ?, ?)`,
@@ -128,9 +119,148 @@ export async function register({ username, email, password }, req, res) {
     }
   ], 'write');
 
-  setAuthCookies(res, user, refreshToken, sessionId);
+  try {
+    const token = await createAuthToken(
+      user.id,
+      'email_verification',
+      24 * 60 * 60 * 1000
+    );
+
+    await emailService.sendVerificationEmail({
+      to: user.email,
+      token
+    });
+  } catch (error) {
+    await db.execute({
+      sql: 'DELETE FROM users WHERE id = ? AND status = ?',
+      args: [user.id, 'pending_verification']
+    });
+
+    throw error;
+  }
 
   return user;
+}
+
+export async function verifyEmail(token) {
+  const userId = await consumeAuthToken(
+    token,
+    'email_verification'
+  );
+
+  if (!userId) {
+    const error = new Error(
+      'Verification link is invalid, expired, or already used.'
+    );
+    error.status = 400;
+    throw error;
+  }
+
+  const result = await db.execute({
+    sql: `UPDATE users
+          SET status = 'active', updated_at = ?
+          WHERE id = ? AND status = 'pending_verification'`,
+    args: [now(), userId]
+  });
+
+  if (Number(result.rowsAffected) !== 1) {
+    const error = new Error(
+      'Verification link is invalid, expired, or already used.'
+    );
+    error.status = 400;
+    throw error;
+  }
+
+  return { verified: true };
+}
+
+export async function requestPasswordReset(email, emailService) {
+  if (!emailService?.sendPasswordResetEmail) {
+    throw new Error('Password reset email service is unavailable.');
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+
+  const result = await db.execute({
+    sql: `SELECT id, email
+          FROM users
+          WHERE email = ? AND status = 'active'`,
+    args: [normalizedEmail]
+  });
+
+  const user = result.rows[0];
+
+  // Return the same result for unknown and inactive accounts.
+  if (!user) return;
+
+  const token = await createAuthToken(
+    user.id,
+    'password_reset',
+    60 * 60 * 1000
+  );
+
+  try {
+    await emailService.sendPasswordResetEmail({
+      to: user.email,
+      token
+    });
+  } catch (error) {
+    await db.execute({
+      sql: `DELETE FROM auth_tokens
+            WHERE user_id = ? AND purpose = 'password_reset'`,
+      args: [user.id]
+    });
+    throw error;
+  }
+}
+
+export async function resetPassword(token, password, res) {
+  const userId = await consumeAuthToken(token, 'password_reset');
+
+  if (!userId) {
+    const error = new Error(
+      'Password reset link is invalid, expired, or already used.'
+    );
+    error.status = 400;
+    throw error;
+  }
+
+  const passwordHash = await argon2.hash(password, {
+    type: argon2.argon2id,
+    memoryCost: 19456,
+    timeCost: 2,
+    parallelism: 1
+  });
+
+  const timestamp = now();
+
+  await db.batch([
+    {
+      sql: `UPDATE users
+            SET password_hash = ?, updated_at = ?
+            WHERE id = ? AND status = 'active'`,
+      args: [passwordHash, timestamp, userId]
+    },
+    {
+      sql: 'DELETE FROM sessions WHERE user_id = ?',
+      args: [userId]
+    },
+    {
+      sql: `DELETE FROM auth_tokens
+            WHERE user_id = ? AND purpose = 'password_reset'`,
+      args: [userId]
+    },
+    {
+      sql: `INSERT INTO audit_logs
+            (id, user_id, action, resource_type, resource_id, created_at)
+            VALUES (?, ?, 'auth.password_reset', 'user', ?, ?)`,
+      args: [newId(), userId, userId, timestamp]
+    }
+  ], 'write');
+
+  clearAuthCookies(res);
+
+  return { reset: true };
 }
 
 export async function login({ email, password }, req, res) {

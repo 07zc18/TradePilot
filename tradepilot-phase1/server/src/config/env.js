@@ -15,7 +15,9 @@ const schema = z.object({
   MARKET_DATA_MODE: z.enum(['mock', 'real']).default('mock'),
   ALPACA_API_KEY: z.string().optional().default(''),
   ALPACA_API_SECRET: z.string().optional().default(''),
-  ISAHAM_API_TOKEN: z.string().optional().default('')
+  ISAHAM_API_TOKEN: z.string().optional().default(''),
+  RESEND_API_KEY: z.string().optional().default(''),
+  EMAIL_FROM: z.string().optional().default('')
 });
 
 const parsed = schema.safeParse(process.env);

@@ -1,6 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { app } from '../src/app.js';
+import { createApp } from '../src/app.js';
 import { db } from '../src/db/client.js';
 import { env } from '../src/config/env.js';
 
@@ -17,6 +17,16 @@ let server;
 let baseUrl;
 let testInstrumentId;
 let testBursaInstrumentId;
+const sentEmails = [];
+
+const emailService = {
+  sendVerificationEmail: async (message) => {
+    sentEmails.push({ type: 'verification', ...message });
+  },
+  sendPasswordResetEmail: async (message) => {
+    sentEmails.push({ type: 'password_reset', ...message });
+  }
+};
 
 const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -104,16 +114,55 @@ async function registerAccount(account) {
 
   assert.equal(result.status, 201, JSON.stringify(result.data));
   assert.ok(result.data.user?.id);
-  assert.ok(result.cookies.tp_access);
-  assert.ok(result.cookies.tp_refresh);
+  assert.equal(result.data.user.status, 'pending_verification');
+  assert.equal(result.cookies.tp_access, undefined);
+  assert.equal(result.cookies.tp_refresh, undefined);
+
+  const verificationEmail = [...sentEmails].reverse().find(
+    (message) => message.type === 'verification' &&
+      message.to === account.email.toLowerCase()
+  );
+
+  assert.ok(verificationEmail, 'Expected a verification email.');
+
+  const blockedLogin = await request('/api/v1/auth/login', {
+    method: 'POST',
+    body: {
+      email: account.email,
+      password: account.password
+    }
+  });
+
+  assert.equal(blockedLogin.status, 401);
+
+  const verification = await request('/api/v1/auth/verify-email', {
+    method: 'POST',
+    body: { token: verificationEmail.token }
+  });
+
+  assert.equal(verification.status, 200, JSON.stringify(verification.data));
+  assert.equal(verification.data.verified, true);
+
+  const login = await request('/api/v1/auth/login', {
+    method: 'POST',
+    body: {
+      email: account.email,
+      password: account.password
+    }
+  });
+
+  assert.equal(login.status, 200, JSON.stringify(login.data));
+  assert.ok(login.cookies.tp_access);
+  assert.ok(login.cookies.tp_refresh);
 
   return {
     user: result.data.user,
-    cookies: result.cookies
+    cookies: login.cookies,
+    verificationToken: verificationEmail.token
   };
 }
 
-server = app.listen(0);
+server = createApp({ emailService, authRateLimit: 100 }).listen(0);
 
 await new Promise((resolve, reject) => {
   server.once('listening', resolve);
@@ -158,6 +207,7 @@ test('TradePilot authentication and account isolation', async (t) => {
   let cookiesA;
   let cookiesB;
   let accountAOldRefreshToken;
+  let verificationTokenA;
   let portfolioA;
   let watchlistA;
   let watchlistB;
@@ -168,8 +218,27 @@ test('TradePilot authentication and account isolation', async (t) => {
     userA = result.user;
     cookiesA = result.cookies;
     accountAOldRefreshToken = cookiesA.tp_refresh;
+    verificationTokenA = result.verificationToken;
 
     assert.equal(userA.email, accountA.email.toLowerCase());
+  });
+
+  await t.test('reject an invalid email verification token', async () => {
+    const result = await request('/api/v1/auth/verify-email', {
+      method: 'POST',
+      body: { token: 'invalid-verification-token' }
+    });
+
+    assert.equal(result.status, 400);
+  });
+
+  await t.test('reject reuse of a consumed verification token', async () => {
+    const result = await request('/api/v1/auth/verify-email', {
+      method: 'POST',
+      body: { token: verificationTokenA }
+    });
+
+    assert.equal(result.status, 400);
   });
 
   await t.test('reject duplicate email regardless of case', async () => {
@@ -792,6 +861,110 @@ test('TradePilot authentication and account isolation', async (t) => {
     assert.ok(result.cookies.tp_refresh);
 
     cookiesA = result.cookies;
+  });
+
+  await t.test('return a generic response for an unknown reset email', async () => {
+    const result = await request('/api/v1/auth/forgot-password', {
+      method: 'POST',
+      body: { email: 'unknown-tradepilot@example.com' }
+    });
+
+    assert.equal(result.status, 200);
+    assert.match(result.data.message, /If an active account exists/);
+  });
+
+  await t.test('request a password reset email for account A', async () => {
+    const result = await request('/api/v1/auth/forgot-password', {
+      method: 'POST',
+      body: { email: accountA.email }
+    });
+
+    assert.equal(result.status, 200);
+
+    const resetEmail = [...sentEmails].reverse().find(
+      (message) => message.type === 'password_reset' &&
+        message.to === accountA.email.toLowerCase()
+    );
+
+    assert.ok(resetEmail, 'Expected a password reset email.');
+    assert.ok(resetEmail.token);
+
+    accountA.resetToken = resetEmail.token;
+  });
+
+  await t.test('reject an invalid password reset token', async () => {
+    const result = await request('/api/v1/auth/reset-password', {
+      method: 'POST',
+      body: {
+        token: 'invalid-password-reset-token',
+        password: 'TradePilot-New-Password-2026!'
+      }
+    });
+
+    assert.equal(result.status, 400);
+  });
+
+  await t.test('reset account A password and invalidate sessions', async () => {
+    const oldSession = { ...cookiesA };
+
+    const result = await request('/api/v1/auth/reset-password', {
+      method: 'POST',
+      cookies: oldSession,
+      body: {
+        token: accountA.resetToken,
+        password: 'TradePilot-New-Password-2026!'
+      }
+    });
+
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    assert.equal(result.data.reset, true);
+
+    assert.ok(
+      result.setCookies.some((cookie) => cookie.startsWith('tp_access='))
+    );
+    assert.ok(
+      result.setCookies.some((cookie) => cookie.startsWith('tp_refresh='))
+    );
+
+    const oldSessionProfile = await request('/api/v1/auth/me', {
+      cookies: oldSession
+    });
+
+    assert.equal(oldSessionProfile.status, 401);
+
+    const oldPasswordLogin = await request('/api/v1/auth/login', {
+      method: 'POST',
+      body: accountA
+    });
+
+    assert.equal(oldPasswordLogin.status, 401);
+
+    const newPasswordLogin = await request('/api/v1/auth/login', {
+      method: 'POST',
+      body: {
+        email: accountA.email,
+        password: 'TradePilot-New-Password-2026!'
+      }
+    });
+
+    assert.equal(newPasswordLogin.status, 200);
+    assert.ok(newPasswordLogin.cookies.tp_access);
+    assert.ok(newPasswordLogin.cookies.tp_refresh);
+
+    cookiesA = newPasswordLogin.cookies;
+    accountA.password = 'TradePilot-New-Password-2026!';
+  });
+
+  await t.test('reject reuse of a consumed password reset token', async () => {
+    const result = await request('/api/v1/auth/reset-password', {
+      method: 'POST',
+      body: {
+        token: accountA.resetToken,
+        password: 'TradePilot-Another-Password-2026!'
+      }
+    });
+
+    assert.equal(result.status, 400);
   });
 
   await t.test('reject access after account suspension', async () => {
