@@ -69,7 +69,15 @@ export function createApp({ emailService, authRateLimit = 30 } = {}) {
     app.use(express.static(clientDistPath));
 
     app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api/')) return next();
+      if (
+        req.path.startsWith('/api/') ||
+        req.method !== 'GET' ||
+        path.extname(req.path) ||
+        !req.accepts('html')
+      ) {
+        return next();
+      }
+
       res.sendFile(path.join(clientDistPath, 'index.html'));
     });
   }
