@@ -139,6 +139,18 @@ async function request(path, options = {}) {
   };
 }
 
+async function countFailedLoginAudits(userId) {
+  const result = await db.execute({
+    sql: `SELECT COUNT(*) AS total
+          FROM audit_logs
+          WHERE action = 'auth.login_failed'
+            AND ${userId === null ? 'user_id IS NULL' : 'user_id = ?'}`,
+    args: userId === null ? [] : [userId]
+  });
+
+  return Number(result.rows[0].total);
+}
+
 async function registerAccount(account) {
   const result = await request('/api/v1/auth/register', {
     method: 'POST',
@@ -286,7 +298,42 @@ test('TradePilot authentication and account isolation', async (t) => {
     assert.equal(result.status, 409);
   });
 
+  await t.test('audit unknown-email login failures without storing the email', async () => {
+    const previousCount = await countFailedLoginAudits(null);
+
+    const result = await request('/api/v1/auth/login', {
+      method: 'POST',
+      body: {
+        email: `unknown-${unique}@example.com`,
+        password: 'Unknown-Account-Password-2026!'
+      }
+    });
+
+    assert.equal(result.status, 401);
+    assert.equal(
+      await countFailedLoginAudits(null),
+      previousCount + 1
+    );
+
+    const audit = await db.execute({
+      sql: `SELECT user_id, action, ip_address, created_at
+            FROM audit_logs
+            WHERE action = 'auth.login_failed'
+              AND user_id IS NULL
+            ORDER BY created_at DESC
+            LIMIT 1`
+    });
+
+    assert.equal(audit.rows.length, 1);
+    assert.equal(audit.rows[0].user_id, null);
+    assert.equal(audit.rows[0].action, 'auth.login_failed');
+    assert.ok(audit.rows[0].ip_address);
+    assert.ok(audit.rows[0].created_at);
+  });
+
   await t.test('reject incorrect login password', async () => {
+    const previousCount = await countFailedLoginAudits(userA.id);
+
     const result = await request('/api/v1/auth/login', {
       method: 'POST',
       body: {
@@ -296,6 +343,24 @@ test('TradePilot authentication and account isolation', async (t) => {
     });
 
     assert.equal(result.status, 401);
+    assert.equal(
+      await countFailedLoginAudits(userA.id),
+      previousCount + 1
+    );
+
+    const audit = await db.execute({
+      sql: `SELECT user_id, action
+            FROM audit_logs
+            WHERE action = 'auth.login_failed'
+              AND user_id = ?
+            ORDER BY created_at DESC
+            LIMIT 1`,
+      args: [userA.id]
+    });
+
+    assert.equal(audit.rows.length, 1);
+    assert.equal(audit.rows[0].user_id, userA.id);
+    assert.equal(audit.rows[0].action, 'auth.login_failed');
   });
 
   await t.test('allow account A to access its own profile', async () => {
@@ -1014,11 +1079,31 @@ test('TradePilot authentication and account isolation', async (t) => {
   });
 
   await t.test('reject login for a suspended account', async () => {
+    const previousCount = await countFailedLoginAudits(userB.id);
+
     const result = await request('/api/v1/auth/login', {
       method: 'POST',
       body: accountB
     });
 
     assert.equal(result.status, 401);
+    assert.equal(
+      await countFailedLoginAudits(userB.id),
+      previousCount + 1
+    );
+
+    const audit = await db.execute({
+      sql: `SELECT user_id, action
+            FROM audit_logs
+            WHERE action = 'auth.login_failed'
+              AND user_id = ?
+            ORDER BY created_at DESC
+            LIMIT 1`,
+      args: [userB.id]
+    });
+
+    assert.equal(audit.rows.length, 1);
+    assert.equal(audit.rows[0].user_id, userB.id);
+    assert.equal(audit.rows[0].action, 'auth.login_failed');
   });
 });

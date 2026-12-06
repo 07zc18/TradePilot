@@ -7,9 +7,11 @@ import { createAuthEmailService } from '../services/auth-email.service.js';
 import { db } from '../db/client.js';
 
 export function createAuthRouter({
-  emailService = createAuthEmailService()
+  emailService = createAuthEmailService(),
+  rateLimiters = {}
 } = {}) {
   const router = Router();
+  const passThrough = (_req, _res, next) => next();
 
   const registerSchema = z.object({
     username: z.string().trim().min(2).max(40),
@@ -22,7 +24,7 @@ export function createAuthRouter({
     password: z.string().min(1).max(128)
   });
 
-  router.post('/register', async (req, res, next) => {
+  router.post('/register', rateLimiters.register || passThrough, async (req, res, next) => {
     try {
       const input = registerSchema.parse(req.body);
       const user = await auth.register(input, req, res, emailService);
@@ -32,7 +34,7 @@ export function createAuthRouter({
     }
   });
 
-  router.post('/verify-email', async (req, res, next) => {
+  router.post('/verify-email', rateLimiters.verifyEmail || passThrough, async (req, res, next) => {
     try {
       const input = z.object({
         token: z.string().min(1).max(512)
@@ -45,7 +47,7 @@ export function createAuthRouter({
     }
   });
 
-  router.post('/forgot-password', async (req, res, next) => {
+  router.post('/forgot-password', rateLimiters.forgotPassword || passThrough, async (req, res, next) => {
     try {
       const input = z.object({
         email: z.string().email().max(254)
@@ -61,7 +63,7 @@ export function createAuthRouter({
     }
   });
 
-  router.post('/reset-password', async (req, res, next) => {
+  router.post('/reset-password', rateLimiters.resetPassword || passThrough, async (req, res, next) => {
     try {
       const input = z.object({
         token: z.string().min(1).max(512),
@@ -80,7 +82,7 @@ export function createAuthRouter({
     }
   });
 
-  router.post('/login', async (req, res, next) => {
+  router.post('/login', rateLimiters.login || passThrough, async (req, res, next) => {
     try {
       const input = loginSchema.parse(req.body);
       const user = await auth.login(input, req, res);
@@ -90,7 +92,7 @@ export function createAuthRouter({
     }
   });
 
-  router.post('/refresh', async (req, res, next) => {
+  router.post('/refresh', rateLimiters.refresh || passThrough, async (req, res, next) => {
     try {
       const user = await auth.refresh(req.cookies?.tp_refresh, res);
       res.json({ user });
@@ -99,7 +101,7 @@ export function createAuthRouter({
     }
   });
 
-  router.post('/logout', async (req, res, next) => {
+  router.post('/logout', rateLimiters.logout || passThrough, async (req, res, next) => {
     try {
       await auth.logout(
         req.cookies?.tp_refresh,

@@ -18,7 +18,19 @@ import {
 } from './middleware/csrf.js';
 import csrfTokenRoutes from './routes/csrf-token.routes.js';
 
-export function createApp({ emailService, authRateLimit = 30 } = {}) {
+export function createApp({
+  emailService,
+  authRateLimit,
+  authRateLimits = {
+    register: 5,
+    verifyEmail: 10,
+    forgotPassword: 5,
+    resetPassword: 5,
+    login: 10,
+    refresh: 30,
+    logout: 30
+  }
+} = {}) {
   const app = express();
 
   app.disable('x-powered-by');
@@ -44,17 +56,35 @@ export function createApp({ emailService, authRateLimit = 30 } = {}) {
     res.json({ status: 'ok', service: 'tradepilot-api' });
   });
 
-  const authLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: authRateLimit,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false
-  });
+  const effectiveLimits = authRateLimit === undefined
+    ? authRateLimits
+    : Object.fromEntries(
+        Object.keys(authRateLimits).map((name) => [
+          name,
+          authRateLimit
+        ])
+      );
+
+  const rateLimiters = Object.fromEntries(
+    Object.entries(effectiveLimits).map(([name, limit]) => [
+      name,
+      rateLimit({
+        windowMs: 15 * 60 * 1000,
+        limit,
+        standardHeaders: 'draft-7',
+        legacyHeaders: false,
+        handler: (_req, res) => {
+          res.status(429).json({
+            error: 'Too many requests. Please try again later.'
+          });
+        }
+      })
+    ])
+  );
 
   app.use(
     '/api/v1/auth',
-    authLimiter,
-    createAuthRouter({ emailService })
+    createAuthRouter({ emailService, rateLimiters })
   );
 
   app.use('/api/v1/users', usersRoutes);

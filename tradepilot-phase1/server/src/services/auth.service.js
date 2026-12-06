@@ -279,6 +279,18 @@ export async function login({ email, password }, req, res) {
     await argon2.verify(row.password_hash, password);
 
   if (!valid) {
+    await db.execute({
+      sql: `INSERT INTO audit_logs
+            (id, user_id, action, resource_type, ip_address, created_at)
+            VALUES (?, ?, 'auth.login_failed', 'user', ?, ?)`,
+      args: [
+        newId(),
+        row?.id ?? null,
+        req.ip,
+        now()
+      ]
+    });
+
     const error = new Error('Email or password is incorrect.');
     error.status = 401;
     throw error;
