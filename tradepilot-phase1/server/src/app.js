@@ -12,7 +12,11 @@ import portfoliosRoutes from './routes/portfolios.routes.js';
 import watchlistsRoutes from './routes/watchlists.routes.js';
 import marketDataRoutes from './routes/market-data.routes.js';
 import { errorHandler, notFound } from './middleware/errors.js';
-import { csrfOriginProtection } from './middleware/csrf.js';
+import {
+  csrfOriginProtection,
+  csrfTokenProtection
+} from './middleware/csrf.js';
+import csrfTokenRoutes from './routes/csrf-token.routes.js';
 
 export function createApp({ emailService, authRateLimit = 30 } = {}) {
   const app = express();
@@ -25,13 +29,16 @@ export function createApp({ emailService, authRateLimit = 30 } = {}) {
     origin: env.CLIENT_ORIGIN,
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type']
+    allowedHeaders: ['Content-Type', 'X-CSRF-Token']
   }));
 
   app.use(csrfOriginProtection);
 
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
+
+  app.use(csrfTokenProtection);
+  app.use('/api/v1/csrf-token', csrfTokenRoutes);
 
   app.get('/api/health', (req, res) => {
     res.json({ status: 'ok', service: 'tradepilot-api' });

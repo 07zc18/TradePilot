@@ -70,19 +70,52 @@ function cookieHeader(cookies) {
     .join('; ');
 }
 
+let csrfStatePromise;
+
+async function getCsrfState() {
+  if (!csrfStatePromise) {
+    csrfStatePromise = (async () => {
+      const response = await fetch(`${baseUrl}/api/v1/csrf-token`);
+      assert.equal(response.status, 200, 'Expected CSRF token endpoint to succeed.');
+
+      const data = await response.json();
+      const cookies = readCookies(response);
+
+      assert.ok(data.csrfToken, 'Expected a CSRF token.');
+      assert.ok(cookies.tp_csrf, 'Expected a CSRF cookie.');
+
+      return {
+        token: data.csrfToken,
+        cookies: { tp_csrf: cookies.tp_csrf }
+      };
+    })();
+  }
+
+  return csrfStatePromise;
+}
+
 async function request(path, options = {}) {
+  const method = options.method || 'GET';
   const headers = {};
 
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
 
-  if (options.cookies) {
-    headers.Cookie = cookieHeader(options.cookies);
+  const cookies = { ...(options.cookies || {}) };
+
+  if (['POST', 'PATCH', 'DELETE'].includes(method)) {
+    const csrf = await getCsrfState();
+    headers['X-CSRF-Token'] = csrf.token;
+    Object.assign(cookies, csrf.cookies);
+  }
+
+  if (Object.keys(cookies).length > 0) {
+    headers.Cookie = cookieHeader(cookies);
   }
 
   const response = await fetch(`${baseUrl}${path}`, {
-    method: options.method || 'GET',
+    method,
     headers,
     body: options.body === undefined
       ? undefined
