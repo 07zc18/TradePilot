@@ -12,6 +12,7 @@ import portfoliosRoutes from './routes/portfolios.routes.js';
 import watchlistsRoutes from './routes/watchlists.routes.js';
 import marketDataRoutes from './routes/market-data.routes.js';
 import { errorHandler, notFound } from './middleware/errors.js';
+import { csrfOriginProtection } from './middleware/csrf.js';
 
 export function createApp({ emailService, authRateLimit = 30 } = {}) {
   const app = express();
@@ -26,6 +27,8 @@ export function createApp({ emailService, authRateLimit = 30 } = {}) {
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type']
   }));
+
+  app.use(csrfOriginProtection);
 
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());

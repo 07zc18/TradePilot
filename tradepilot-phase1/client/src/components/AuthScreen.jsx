@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight, Eye, EyeOff } from 'lucide-react';
 import { api } from '../lib/api.js';
 
 export function AuthScreen({ onAuth }) {
@@ -13,6 +13,7 @@ export function AuthScreen({ onAuth }) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const verificationStarted = useRef(false);
   const token = new URLSearchParams(window.location.search).get('token') || '';
 
@@ -176,18 +177,29 @@ export function AuthScreen({ onAuth }) {
               {(mode === 'login' || mode === 'register' || mode === 'reset') && (
                 <label className="field-label">
                   {mode === 'reset' ? 'New password' : 'Password'}
-                  <input
-                    className="field"
-                    type="password"
-                    value={form.password}
-                    onChange={update('password')}
-                    minLength={mode === 'login' ? 1 : 10}
-                    maxLength="128"
-                    required
-                    autoComplete={
-                      mode === 'login' ? 'current-password' : 'new-password'
-                    }
-                  />
+                  <div className="relative">
+                    <input
+                      className="field pr-12"
+                      type={showPassword ? 'text' : 'password'}
+                      value={form.password}
+                      onChange={update('password')}
+                      minLength={mode === 'login' ? 1 : 10}
+                      maxLength="128"
+                      required
+                      autoComplete={
+                        mode === 'login' ? 'current-password' : 'new-password'
+                      }
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((visible) => !visible)}
+                      className="absolute inset-y-0 right-3 flex items-center text-tp-muted hover:text-tp-gold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tp-gold rounded"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      title={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
                 </label>
               )}
 
